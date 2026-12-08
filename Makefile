@@ -3,6 +3,8 @@ LIBNAME := libsimple.so
 JNI_LIBS := ../../example/android/app/src/main/jniLibs
 
 APPLE_LIB := simple
+# Dart opens libsimple.dylib, matching libsimple.so on Android.
+APPLE_DYLIB := lib$(APPLE_LIB).dylib
 APPLE_OUT := build
 APPLE_WORK := $(APPLE_OUT)/_work/$(APPLE_LIB)
 APPLE_XCF := $(APPLE_OUT)/$(APPLE_LIB).xcframework
@@ -86,12 +88,12 @@ apple:
 	$(MAKE) apple-build-slice label=macos-arm64 goos=darwin goarch=arm64 sdk=macosx min_ver=-mmacosx-version-min=$(APPLE_MIN_MAC)
 	$(MAKE) apple-build-slice label=macos-amd64 goos=darwin goarch=amd64 sdk=macosx min_ver=-mmacosx-version-min=$(APPLE_MIN_MAC)
 	mkdir -p "$(APPLE_WORK)/iossim-fat"
-	cp "$(APPLE_WORK)/iossim-arm64/$(APPLE_LIB).a" "$(APPLE_WORK)/iossim-fat/$(APPLE_LIB).a"
+	cp "$(APPLE_WORK)/iossim-arm64/$(APPLE_DYLIB)" "$(APPLE_WORK)/iossim-fat/$(APPLE_DYLIB)"
 	mkdir -p "$(APPLE_WORK)/macos-fat"
 	lipo -create \
-		"$(APPLE_WORK)/macos-arm64/$(APPLE_LIB).a" \
-		"$(APPLE_WORK)/macos-amd64/$(APPLE_LIB).a" \
-		-output "$(APPLE_WORK)/macos-fat/$(APPLE_LIB).a"
+		"$(APPLE_WORK)/macos-arm64/$(APPLE_DYLIB)" \
+		"$(APPLE_WORK)/macos-amd64/$(APPLE_DYLIB)" \
+		-output "$(APPLE_WORK)/macos-fat/$(APPLE_DYLIB)"
 	@header_file="$(APPLE_WORK)/ios-arm64/$(APPLE_LIB).h"; \
 	if [ ! -f "$$header_file" ]; then echo "[!] Header not found: $$header_file"; exit 1; fi; \
 	echo "[+] Header:    $$header_file"; \
@@ -102,24 +104,38 @@ apple:
 		printf '%s\n' "module $(APPLE_LIB) {" "    header \"$(APPLE_LIB).h\"" "    export *" "}" > "$$headers_dir/module.modulemap"; \
 	done; \
 	xcodebuild -create-xcframework \
-		-library "$(APPLE_WORK)/ios-arm64/$(APPLE_LIB).a"  -headers "$(APPLE_WORK)/ios-arm64/include" \
-		-library "$(APPLE_WORK)/iossim-fat/$(APPLE_LIB).a" -headers "$(APPLE_WORK)/iossim-fat/include" \
-		-library "$(APPLE_WORK)/macos-fat/$(APPLE_LIB).a"  -headers "$(APPLE_WORK)/macos-fat/include" \
+		-library "$(APPLE_WORK)/ios-arm64/$(APPLE_DYLIB)"  -headers "$(APPLE_WORK)/ios-arm64/include" \
+		-library "$(APPLE_WORK)/iossim-fat/$(APPLE_DYLIB)" -headers "$(APPLE_WORK)/iossim-fat/include" \
+		-library "$(APPLE_WORK)/macos-fat/$(APPLE_DYLIB)"  -headers "$(APPLE_WORK)/macos-fat/include" \
 		-output "$(APPLE_XCF)"
 	rm -rf "$(APPLE_OUT)/_work"
 
 apple-build-slice:
 	@test -n "$(label)" && test -n "$(goos)" && test -n "$(goarch)" && test -n "$(sdk)" || { echo "apple-build-slice: missing args"; exit 1; }
-	@carch="$(if $(filter amd64,$(goarch)),x86_64,$(goarch))"; \
+	@set -e; \
+	carch="$(if $(filter amd64,$(goarch)),x86_64,$(goarch))"; \
 	slice_dir="$(APPLE_WORK)/$(label)"; \
 	mkdir -p "$$slice_dir"; \
 	sysroot=$$(xcrun --sdk $(sdk) --show-sdk-path); \
+	cc=$$(xcrun --sdk $(sdk) --find clang); \
 	CGO_ENABLED=1 GOOS=$(goos) GOARCH=$(goarch) \
 		CGO_CFLAGS="-arch $$carch -isysroot $$sysroot $(min_ver)" \
 		CGO_LDFLAGS="-arch $$carch -isysroot $$sysroot $(min_ver)" \
-		CC="$$(xcrun --sdk $(sdk) --find clang)" \
+		CC="$$cc" \
 		go build -buildmode=c-archive -o "$$slice_dir/$(APPLE_LIB).a" .; \
-	echo "[+]  $$slice_dir/$(APPLE_LIB).a"
+	$$cc -dynamiclib \
+		-arch $$carch \
+		-isysroot $$sysroot \
+		$(min_ver) \
+		-I "$$slice_dir" \
+		-install_name "@rpath/$(APPLE_DYLIB)" \
+		-Wl,-headerpad_max_install_names \
+		-Wl,-force_load,"$$slice_dir/$(APPLE_LIB).a" \
+		-o "$$slice_dir/$(APPLE_DYLIB)" \
+		apple.c \
+		-framework CoreFoundation \
+		-framework Security; \
+	echo "[+]  $$slice_dir/$(APPLE_DYLIB)"
 
 clean:
 	rm -rf $(JNI_LIBS) $(APPLE_OUT)
